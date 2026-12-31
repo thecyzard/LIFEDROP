@@ -1,14 +1,52 @@
 const crypto = require('node:crypto');
 
-const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_ANON_KEY = String(process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLIC_KEY || '').trim();
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+function cleanEnvValue(value) {
+  let out = String(value || '').trim();
+  if ((out.startsWith('\"') && out.endsWith('\"')) || (out.startsWith("'") && out.endsWith("'"))) out = out.slice(1, -1).trim();
+  return out;
+}
+const SUPABASE_URL = cleanEnvValue(process.env.SUPABASE_URL).replace(/\/$/, '');
+const PUBLIC_KEY_CANDIDATES = [
+  cleanEnvValue(process.env.SUPABASE_PUBLISHABLE_KEY),
+  cleanEnvValue(process.env.SUPABASE_ANON_KEY),
+  cleanEnvValue(process.env.SUPABASE_PUBLIC_KEY)
+].filter(Boolean);
+const SUPABASE_SERVICE_ROLE_KEY = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
 const COOKIE_NAME = process.env.NODE_ENV === 'production' ? '__Host-ld_session' : 'ld_session';
 const OAUTH_COOKIE = process.env.NODE_ENV === 'production' ? '__Host-ld_oauth' : 'ld_oauth';
 const SESSION_SECONDS = 60 * 60 * 24 * 30;
 
+function jwtProjectRef(value) {
+  try {
+    const parts = String(value).split('.');
+    if (parts.length !== 3) return '';
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return typeof payload.ref === 'string' ? payload.ref : '';
+  } catch { return ''; }
+}
+function publicApiKey() {
+  if (!SUPABASE_URL || !PUBLIC_KEY_CANDIDATES.length) return '';
+  let projectRef = '';
+  try {
+    const host = new URL(SUPABASE_URL).hostname;
+    if (host.endsWith('.supabase.co')) projectRef = host.split('.')[0];
+  } catch {}
+  if (projectRef) {
+    // Prefer a legacy JWT anon key whose embedded project ref matches the URL.
+    // This also avoids selecting a stale opaque publishable key when a valid
+    // matching legacy key is configured alongside it.
+    const matchingJwt = PUBLIC_KEY_CANDIDATES.find(candidate => jwtProjectRef(candidate) === projectRef);
+    if (matchingJwt) return matchingJwt;
+    // New sb_publishable_* keys do not expose a project ref in their payload.
+    const opaquePublicKey = PUBLIC_KEY_CANDIDATES.find(candidate => !jwtProjectRef(candidate));
+    if (opaquePublicKey) return opaquePublicKey;
+    const e = new Error('The configured Supabase public API key belongs to a different project than SUPABASE_URL. Copy the publishable/anon key from the same Supabase project and update Vercel.');
+    e.status = 503; throw e;
+  }
+  return PUBLIC_KEY_CANDIDATES[0];
+}
 function config() {
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SUPABASE_SERVICE_ROLE_KEY || !process.env.SESSION_ENCRYPTION_KEY) {
+  if (!SUPABASE_URL || !publicApiKey() || !SUPABASE_SERVICE_ROLE_KEY || !process.env.SESSION_ENCRYPTION_KEY) {
     const e = new Error('Server authentication is not configured. Set the required Vercel environment variables.');
     e.status = 503; throw e;
   }
@@ -49,7 +87,7 @@ function sameOrigin(req) {
 }
 async function authFetch(path, options={}) {
   config();
-  const headers = { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json', ...(options.headers || {}) };
+  const headers = { apikey: publicApiKey(), 'Content-Type': 'application/json', ...(options.headers || {}) };
   const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { ...options, headers });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) { let message = data.msg || data.message || data.error_description || data.error || 'Authentication request failed.'; if (/invalid api key/i.test(String(message))) message = 'Supabase rejected the server API key. Check that Vercel SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY) is the public key for the same project as SUPABASE_URL.'; const e = new Error(message); e.status = r.status; throw e; }
@@ -108,4 +146,4 @@ async function rateLimit(req, action, limit=10, windowSeconds=900) { const ip=St
 function issueCookie(res, sid) { setCookie(res, COOKIE_NAME, sid, SESSION_SECONDS); }
 function clearSessionCookie(res) { clearCookie(res, COOKIE_NAME); }
 function handleError(res, e) { json(res, e.status || 500, { error: e.status && e.status < 500 ? e.message : (e.status===503 ? e.message : 'The request could not be completed. Please try again.') }); }
-module.exports = { config, COOKIE_NAME, OAUTH_COOKIE, SESSION_SECONDS, encrypt, decrypt, cookie, setCookie, clearCookie, json, method, body, sameOrigin, siteOrigin, authFetch, adminAuthFetch, adminRest, saveSession, getSession, deleteSession, rateLimit, issueCookie, clearSessionCookie, handleError };
+module.exports = { config, publicApiKey, COOKIE_NAME, OAUTH_COOKIE, SESSION_SECONDS, encrypt, decrypt, cookie, setCookie, clearCookie, json, method, body, sameOrigin, siteOrigin, authFetch, adminAuthFetch, adminRest, saveSession, getSession, deleteSession, rateLimit, issueCookie, clearSessionCookie, handleError };
