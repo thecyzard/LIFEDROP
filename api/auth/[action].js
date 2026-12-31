@@ -212,6 +212,14 @@ module.exports = async function handler(req, res) {
       return A.json(res,200,{user,verification_required:!result.access_token});
     }
 
+    if (action === 'resend-signup') {
+      await A.rateLimit(req,'resend-signup',3,900);
+      const email=String(input.email||'').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return A.json(res,400,{error:'Enter a valid email address.'});
+      await A.authFetch('resend',{method:'POST',body:JSON.stringify({type:'signup',email})});
+      return A.json(res,200,{ok:true});
+    }
+
     if (action === 'verify') {
       await A.rateLimit(req,'verify',10,900);
       const email=String(input.email||'').trim().toLowerCase(), token=String(input.token||'').trim(), type=String(input.type||'');
