@@ -1,6 +1,48 @@
 const crypto = require('node:crypto');
 const A = require('./_lib');
 
+function textValue(value, max=300) { return String(value ?? '').trim().slice(0,max); }
+function normalizedGender(value) {
+  const v=textValue(value,40).toLowerCase().replace(/[\s-]+/g,'_');
+  const map={'female':'female','male':'male','other':'other','prefer_not_to_say':'prefer_not_to_say','prefer_not_to':'prefer_not_to_say'};
+  return map[v] || '';
+}
+function normalizedBlood(value) {
+  const v=textValue(value,20).replace(/−/g,'-').toUpperCase();
+  if (!v) return null;
+  return v==='UNKNOWN'?'unknown':v;
+}
+function normalizedFacilityType(value) {
+  const v=textValue(value,60).toLowerCase().replace(/[_\s-]+/g,' ');
+  const map={'hospital':'hospital','clinic':'clinic','blood bank':'blood_bank','health centre':'health_centre','health center':'health_centre','other healthcare facility':'other','other':'other'};
+  return map[v] || '';
+}
+function normalizeRegistration(role, raw) {
+  if (!['patient','donor','hospital'].includes(role)) throw Object.assign(new Error('Choose a valid account type.'),{status:400});
+  const first=textValue(raw.first_name,100), last=textValue(raw.last_name,100), phone=textValue(raw.phone,40);
+  const privacy=raw.privacy_consent===true || String(raw.privacy_consent)==='true';
+  if (!first || !last || !phone || !privacy) throw Object.assign(new Error('Complete your name and phone number, and accept the privacy notice.'),{status:400});
+  const data={first_name:first,last_name:last,full_name:`${first} ${last}`.trim(),phone,privacy_consent:true,newsletter_opt_in:raw.newsletter_opt_in===true||String(raw.newsletter_opt_in)==='true'};
+  if (role==='patient' || role==='donor') {
+    const dob=textValue(raw.date_of_birth,10), gender=normalizedGender(raw.gender), region=textValue(raw.region,120), district=textValue(raw.district,120), blood=normalizedBlood(raw.blood_group);
+    const parsedDob=new Date(`${dob}T00:00:00.000Z`); if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || Number.isNaN(parsedDob.getTime()) || parsedDob.toISOString().slice(0,10)!==dob || dob>=new Date().toISOString().slice(0,10) || !gender || !region || !district) throw Object.assign(new Error('Complete the required date of birth, gender and location details.'),{status:400});
+    if (blood && !['A+','A-','B+','B-','AB+','AB-','O+','O-','unknown'].includes(blood)) throw Object.assign(new Error('Select a valid blood group.'),{status:400});
+    data.date_of_birth=dob; data.gender=gender; data.region=region; data.district=district; data.blood_group=blood;
+  }
+  if (role==='donor') {
+    const availability=textValue(raw.availability,30), consent=raw.donor_contact_consent===true||String(raw.donor_contact_consent)==='true';
+    if (!data.blood_group || !['available','not_now'].includes(availability) || !consent) throw Object.assign(new Error('Complete your blood group, donation availability and donor contact consent.'),{status:400});
+    data.availability=availability; data.donor_contact_consent=true;
+  }
+  if (role==='hospital') {
+    const facility=textValue(raw.facility_name,180), type=normalizedFacilityType(raw.facility_type), registration=textValue(raw.facility_registration_number,120), representative=textValue(raw.representative_name,180), title=textValue(raw.representative_title,120), region=textValue(raw.region,120), district=textValue(raw.district,120), address=textValue(raw.facility_address,500), consent=raw.facility_authority_consent===true||String(raw.facility_authority_consent)==='true';
+    if (!facility || !type || !registration || !representative || !title || !phone || !region || !district || !address || !consent) throw Object.assign(new Error('Complete all required facility and authorized representative details.'),{status:400});
+    Object.assign(data,{facility_name:facility,facility_type:type,facility_registration_number:registration,representative_name:representative,representative_title:title,region,district,facility_address:address,facility_authority_consent:true});
+  }
+  data.requested_role=role;
+  return data;
+}
+
 module.exports = async function handler(req, res) {
   try {
     A.config();
@@ -10,45 +52,143 @@ module.exports = async function handler(req, res) {
     if (action === 'session') {
       if (!A.method(req,res,['GET'])) return;
       const session = await A.getSession(req,res);
-      return A.json(res,200,{ user:session?.user || null });
+      if (!session) return A.json(res,200,{user:null,profile:null,registration_complete:false});
+      const rows=await A.adminRest(`ld_profiles?id=eq.${encodeURIComponent(session.user.id)}&select=id,full_name,first_name,last_name,email,phone,requested_role,account_status,registration_completed,region,district&limit=1`);
+      const profile=rows?.[0]||null;
+      return A.json(res,200,{user:session.user,profile,registration_complete:profile?.registration_completed===true});
     }
 
     if (action === 'google') {
       if (!A.method(req,res,['GET'])) return;
-      const role = ['patient','donor'].includes(String(req.query.role)) ? String(req.query.role) : 'patient';
       const verifier = crypto.randomBytes(32).toString('base64url');
       const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
-      const requestOrigin = `${req.headers['x-forwarded-proto'] || 'https'}://${req.headers.host}`;
-      const appUrl = (process.env.APP_URL || requestOrigin).replace(/\/$/,'');
-      const canonicalOrigin = new URL(appUrl).origin;
-      // Start and finish OAuth on one canonical host so the HttpOnly PKCE cookie
-      // is not lost when apex/www/preview hosts redirect between one another.
-      if (new URL(requestOrigin).origin !== canonicalOrigin) {
-        res.statusCode=302; res.setHeader('Location',`${appUrl}/api/auth/google?role=${encodeURIComponent(role)}`); return res.end();
-      }
-      const callback = `${appUrl}/api/auth/callback`;
-      A.setCookie(res,A.OAUTH_COOKIE,A.encrypt({verifier,role,callback}),600);
+      const state = crypto.randomBytes(24).toString('base64url');
+      const callbackUrl = new URL('/api/auth/callback', A.siteOrigin(req));
+      // Keep our application state in redirect_to. Supabase owns the OAuth protocol
+      // state parameter and may replace it while communicating with Google.
+      callbackUrl.searchParams.set('oauth_state',state);
+      const callback = callbackUrl.toString();
+      A.setCookie(res,A.OAUTH_COOKIE,A.encrypt({verifier,state,callback}),600);
       const u = new URL(`${process.env.SUPABASE_URL.replace(/\/$/,'')}/auth/v1/authorize`);
-      u.searchParams.set('provider','google'); u.searchParams.set('redirect_to',callback); u.searchParams.set('code_challenge',challenge); u.searchParams.set('code_challenge_method','s256');
-      // Supabase owns and validates OAuth state. Our PKCE verifier cookie binds
-      // the returned authorization code to the browser that initiated the flow.
+      u.searchParams.set('provider','google'); u.searchParams.set('redirect_to',callback); u.searchParams.set('code_challenge',challenge); u.searchParams.set('code_challenge_method','s256'); u.searchParams.set('apikey',String(process.env.SUPABASE_PUBLISHABLE_KEY||process.env.SUPABASE_ANON_KEY||process.env.SUPABASE_PUBLIC_KEY||''));
       res.statusCode=302; res.setHeader('Location',u.toString()); return res.end();
     }
 
     if (action === 'callback') {
       if (!A.method(req,res,['GET'])) return;
-      const packed=A.cookie(req,A.OAUTH_COOKIE); A.clearCookie(res,A.OAUTH_COOKIE);
-      if (req.query.error) { res.statusCode=302; res.setHeader('Location',`${(process.env.APP_URL||'').replace(/\/$/,'')}/?auth_error=google`); return res.end(); }
-      if (!packed || !req.query.code) return A.json(res,400,{error:'Google sign-in could not be completed. Please start again from the LIFEDROP sign-in page.'});
+      const packed=A.cookie(req,A.OAUTH_COOKIE);
+      if (!packed || !req.query.code) { A.clearCookie(res,A.OAUTH_COOKIE); return A.json(res,400,{error:'Google sign-in could not be completed. Please start again.'}); }
       const oauth=A.decrypt(packed);
+      if (req.query.oauth_state !== oauth.state) { A.clearCookie(res,A.OAUTH_COOKIE); return A.json(res,400,{error:'Google sign-in security check failed. Please start again.'}); }
+      A.clearCookie(res,A.OAUTH_COOKIE);
       const tokens=await A.authFetch('token?grant_type=pkce',{method:'POST',body:JSON.stringify({auth_code:req.query.code,code_verifier:oauth.verifier})});
       const sid=await A.saveSession(tokens); A.issueCookie(res,sid);
-      const appUrl=(process.env.APP_URL||`${req.headers['x-forwarded-proto']||'https'}://${req.headers.host}`).replace(/\/$/,'');
-      res.statusCode=302; res.setHeader('Location',`${appUrl}/?oauth_role=${encodeURIComponent(oauth.role)}`); return res.end();
+      res.statusCode=302; res.setHeader('Location','/?oauth_onboarding=1'); return res.end();
+    }
+
+    if (action === 'invitations') {
+      if (!A.method(req,res,['GET'])) return;
+      const session=await A.getSession(req,res);
+      if (!session) return A.json(res,401,{error:'Please sign in as a Super Admin.'});
+      if (session.user?.app_metadata?.role !== 'admin') return A.json(res,403,{error:'Super Admin permission is required.'});
+      const rows=await A.adminRest('ld_admin_invitations?select=id,email,role,full_name,role_details,email_subject,email_message,button_text,redirect_to,language,status,auth_user_id,invited_by,last_error,created_at,sent_at,accepted_at&order=created_at.desc&limit=100');
+      return A.json(res,200,rows||[]);
     }
 
     if (!A.method(req,res,['POST'])) return;
     const input=await A.body(req);
+
+    if (action === 'invite') {
+      await A.rateLimit(req,'admin-invite',10,3600);
+      const session=await A.getSession(req,res);
+      if (!session) return A.json(res,401,{error:'Please sign in as a Super Admin.'});
+      if (session.user?.app_metadata?.role !== 'admin') return A.json(res,403,{error:'Super Admin permission is required.'});
+      const email=String(input.email||'').trim().toLowerCase();
+      const role=String(input.role||'');
+      const fullName=String(input.full_name||'').trim();
+      const details=input.role_details && typeof input.role_details==='object' ? input.role_details : {};
+      const language=input.language==='sw'?'sw':'en';
+      const subject=String(input.invitation_subject||'').trim().slice(0,160);
+      const message=String(input.invitation_message||'').trim().slice(0,1200);
+      const buttonText=String(input.button_text||'').trim().slice(0,48);
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length>254) return A.json(res,400,{error:'Enter a valid invitation email address.'});
+      if (!['donor','hospital'].includes(role)) return A.json(res,400,{error:'Only Donor and Hospital invitations are permitted. Admin and Patient invitations are disabled.'});
+      if (fullName.length<2 || !subject || !message || !buttonText) return A.json(res,400,{error:'Complete the recipient name, email subject, invitation message and button text.'});
+      if (role==='donor') {
+        const gender=String(details.gender||'');
+        if (!details.phone || !/^\d{4}-\d{2}-\d{2}$/.test(String(details.date_of_birth||'')) || !['female','male','other','prefer_not_to_say'].includes(gender) || !details.region || !details.district) return A.json(res,400,{error:'Complete all required Donor details: phone, date of birth, gender, region and district.'});
+        if (details.date_of_birth >= new Date().toISOString().slice(0,10)) return A.json(res,400,{error:'The donor date of birth must be in the past.'});
+        if (details.blood_group && !['A+','A-','B+','B-','AB+','AB-','O+','O-','unknown'].includes(String(details.blood_group))) return A.json(res,400,{error:'Select a valid blood group or leave it unknown.'});
+      }
+      if (role==='hospital') {
+        if (!details.facility_name || !['hospital','clinic','blood_bank','health_centre','other'].includes(String(details.facility_type||'')) || !details.registration_number || !details.representative_title || !details.phone || !details.region || !details.district || !details.address) return A.json(res,400,{error:'Complete all required Hospital details: facility name/type, registration number, representative title, phone, region, district and address.'});
+      }
+      const origin=A.siteOrigin(req);
+      let destination;
+      try { destination=new URL(String(input.button_link||'/'),origin); } catch { return A.json(res,400,{error:'Enter a valid LIFEDROP destination link.'}); }
+      if (destination.origin!==origin || !['https:','http:'].includes(destination.protocol) || destination.username || destination.password || destination.pathname.startsWith('/api/auth/')) return A.json(res,400,{error:'The button destination must be a safe page on the official LIFEDROP website.'});
+      destination.hash='';
+      const existing=await A.adminRest(`ld_admin_invitations?select=id,status&email=eq.${encodeURIComponent(email)}&status=in.(sending,sent)&limit=1`);
+      if (existing?.length) return A.json(res,409,{error:'An invitation for this email is already pending. Check Invitation history before sending another.'});
+      const created=await A.adminRest('ld_admin_invitations',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify({email,role,full_name:fullName,role_details:details,email_subject:subject,email_message:message,button_text:buttonText,redirect_to:destination.toString(),language,status:'sending',invited_by:session.user.id})});
+      const invitation=Array.isArray(created)?created[0]:created;
+      if (!invitation?.id) return A.json(res,500,{error:'The invitation record could not be created.'});
+      destination.searchParams.set('ld_invite',invitation.id);
+      const authData={requested_role:role,full_name:fullName,invitation_id:invitation.id,invitation_subject:subject,invitation_message:message,invitation_button_text:buttonText,invitation_language:language};
+      if (role==='donor') Object.assign(authData,{phone:String(details.phone),date_of_birth:String(details.date_of_birth),gender:String(details.gender),blood_group:String(details.blood_group||'unknown'),region:String(details.region),district:String(details.district)});
+      else Object.assign(authData,{facility_name:String(details.facility_name),facility_type:String(details.facility_type),registration_number:String(details.registration_number),representative_title:String(details.representative_title),phone:String(details.phone),region:String(details.region),district:String(details.district),address:String(details.address)});
+      try {
+        const invited=await A.adminAuthFetch(`invite?redirect_to=${encodeURIComponent(destination.toString())}`,{method:'POST',body:JSON.stringify({email,data:authData})});
+        const invitedUser=invited.user||invited;
+        await A.adminRest(`ld_admin_invitations?id=eq.${invitation.id}`,{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify({status:'sent',auth_user_id:invitedUser.id||null,sent_at:new Date().toISOString(),updated_at:new Date().toISOString(),redirect_to:destination.toString(),last_error:null})});
+        await A.adminRest('ld_audit_logs',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({actor_id:session.user.id,action:'user_invitation_sent',entity_type:'admin_invitation',entity_id:invitation.id,details:{email,role}})});
+        return A.json(res,200,{ok:true,invitation:{id:invitation.id,email,role,status:'sent'}});
+      } catch (error) {
+        await A.adminRest(`ld_admin_invitations?id=eq.${invitation.id}`,{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify({status:'failed',last_error:String(error.message||'Invitation delivery failed.').slice(0,500),updated_at:new Date().toISOString()})});
+        throw error;
+      }
+    }
+
+    if (action === 'invite-accept') {
+      const invitationId=String(input.invitation_id||'');
+      const accessToken=String(input.access_token||'');
+      const refreshToken=String(input.refresh_token||'');
+      const expiresIn=Math.max(60,Math.min(86400,Number(input.expires_in||3600)));
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(invitationId) || accessToken.length<40 || refreshToken.length<20) return A.json(res,400,{error:'The invitation verification link is incomplete or invalid. Please request a new invitation.'});
+      const verifiedUser=await A.authFetch('user',{headers:{Authorization:`Bearer ${accessToken}`}});
+      if (!verifiedUser?.id || !verifiedUser.email) return A.json(res,401,{error:'Supabase could not verify this invitation session.'});
+      const rows=await A.adminRest(`ld_admin_invitations?id=eq.${invitationId}&select=*&limit=1`);
+      const invitation=rows?.[0];
+      if (!invitation || !['sent','accepted'].includes(invitation.status)) return A.json(res,404,{error:'This invitation is not active. Contact LIFEDROP administration.'});
+      if (String(invitation.email).toLowerCase()!==String(verifiedUser.email).toLowerCase()) return A.json(res,403,{error:'The verified email address does not match this invitation.'});
+      if (invitation.auth_user_id && invitation.auth_user_id!==verifiedUser.id) return A.json(res,403,{error:'This invitation belongs to a different account.'});
+      if (!['donor','hospital'].includes(invitation.role)) return A.json(res,403,{error:'This invitation role is not permitted.'});
+      const currentMeta=verifiedUser.app_metadata||{};
+      const updated=await A.adminAuthFetch(`admin/users/${verifiedUser.id}`,{method:'PUT',body:JSON.stringify({app_metadata:{...currentMeta,role:invitation.role}})});
+      const trustedUser=updated.user||updated;
+      await A.adminRest('rpc/ld_provision_invited_account',{method:'POST',body:JSON.stringify({p_invitation_id:invitation.id,p_user_id:verifiedUser.id})});
+      const tokens={user:trustedUser,access_token:accessToken,refresh_token:refreshToken,expires_in:expiresIn};
+      const sid=await A.saveSession(tokens); A.issueCookie(res,sid);
+      return A.json(res,200,{ok:true,user:trustedUser,role:invitation.role});
+    }
+
+    if (action === 'complete-registration') {
+      await A.rateLimit(req,'complete-registration',8,3600);
+      const session=await A.getSession(req,res);
+      if (!session) return A.json(res,401,{error:'Your Google sign-in session has expired. Please continue with Google again.'});
+      if (!session.user?.email || !session.user?.email_confirmed_at) return A.json(res,403,{error:'Verify your Google email address before completing registration.'});
+      const role=String(input.role||''), profile=normalizeRegistration(role,input.profile&&typeof input.profile==='object'?input.profile:{});
+      const existing=await A.adminRest(`ld_profiles?id=eq.${encodeURIComponent(session.user.id)}&select=requested_role,registration_completed,account_status&limit=1`);
+      const row=existing?.[0];
+      if (!row) return A.json(res,409,{error:'Your account profile is not ready yet. Please sign in again.'});
+      if (row.registration_completed===true && row.requested_role && row.requested_role!==role) return A.json(res,409,{error:'This account has already completed registration with a different role.'});
+      if (session.user.app_metadata?.role==='admin') return A.json(res,403,{error:'A Super Admin account cannot change its role through public registration.'});
+      const provisioned=await A.adminRest('rpc/ld_complete_public_registration',{method:'POST',body:JSON.stringify({p_user_id:session.user.id,p_role:role,p_payload:profile})});
+      const currentMeta=session.user.app_metadata||{};
+      const updated=await A.adminAuthFetch(`admin/users/${session.user.id}`,{method:'PUT',body:JSON.stringify({app_metadata:{...currentMeta,role}})});
+      const user=updated.user||updated;
+      return A.json(res,200,{ok:true,user,role,account_status:role==='hospital'?'pending':'active',registration:provisioned||null});
+    }
 
     if (action === 'login') {
       await A.rateLimit(req,'login',10,900);
@@ -61,11 +201,15 @@ module.exports = async function handler(req, res) {
     if (action === 'signup') {
       await A.rateLimit(req,'signup',5,3600);
       const email=String(input.email||'').trim().toLowerCase(), password=String(input.password||'');
-      const profile=input.profile && typeof input.profile==='object' ? input.profile : {};
-      if (!email || !password) return A.json(res,400,{error:'Email and password are required.'});
+      const raw=input.profile && typeof input.profile==='object' ? input.profile : {};
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) return A.json(res,400,{error:'Enter a valid email address and password.'});
+      if (password.length<12 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) return A.json(res,400,{error:'Password must meet every listed security requirement.'});
+      const role=String(raw.requested_role||'');
+      const profile=normalizeRegistration(role,raw);
       const result=await A.authFetch('signup',{method:'POST',body:JSON.stringify({email,password,data:profile})});
-      if (result.access_token && result.user) { const sid=await A.saveSession(result); A.issueCookie(res,sid); }
-      return A.json(res,200,{user:result.user||null,verification_required:!result.access_token});
+      let user=result.user||null;
+      if (result.access_token && result.user) { const sid=await A.saveSession(result); A.issueCookie(res,sid); const fresh=await A.getSession(req,res); user=fresh?.user||user; }
+      return A.json(res,200,{user,verification_required:!result.access_token});
     }
 
     if (action === 'verify') {
@@ -73,8 +217,9 @@ module.exports = async function handler(req, res) {
       const email=String(input.email||'').trim().toLowerCase(), token=String(input.token||'').trim(), type=String(input.type||'');
       if (!email || !/^\d{6,8}$/.test(token) || !['signup','recovery'].includes(type)) return A.json(res,400,{error:'Enter the valid email verification code.'});
       const tokens=await A.authFetch('verify',{method:'POST',body:JSON.stringify({email,token,type})});
-      if (tokens.access_token && tokens.user) { const sid=await A.saveSession(tokens); A.issueCookie(res,sid); }
-      return A.json(res,200,{user:tokens.user||null,recovery:type==='recovery'});
+      let user=tokens.user||null;
+      if (tokens.access_token && tokens.user) { const sid=await A.saveSession(tokens); A.issueCookie(res,sid); const fresh=await A.getSession(req,res); user=fresh?.user||user; }
+      return A.json(res,200,{user,recovery:type==='recovery'});
     }
 
     if (action === 'recovery') {
