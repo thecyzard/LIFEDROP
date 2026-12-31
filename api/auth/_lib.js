@@ -61,6 +61,13 @@ async function adminRest(path, options={}) {
   if (!r.ok) { const t = await r.text(); throw new Error(`Session store error (${r.status}): ${t.slice(0,300)}`); }
   return r.status === 204 ? null : r.json().catch(() => null);
 }
+async function adminAuthFetch(path, options={}) {
+  config();
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { ...options, headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json', ...(options.headers || {}) } });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.msg || data.message || data.error_description || data.error || 'Supabase admin authentication request failed.'); e.status = r.status; throw e; }
+  return data;
+}
 async function saveSession(tokens) {
   const sid = crypto.randomBytes(32).toString('base64url');
   const sidHash = crypto.createHash('sha256').update(sid).digest('hex');
@@ -90,4 +97,4 @@ async function rateLimit(req, action, limit=10, windowSeconds=900) { const ip=St
 function issueCookie(res, sid) { setCookie(res, COOKIE_NAME, sid, SESSION_SECONDS); }
 function clearSessionCookie(res) { clearCookie(res, COOKIE_NAME); }
 function handleError(res, e) { json(res, e.status || 500, { error: e.status && e.status < 500 ? e.message : (e.status===503 ? e.message : 'The request could not be completed. Please try again.') }); }
-module.exports = { config, COOKIE_NAME, OAUTH_COOKIE, SESSION_SECONDS, encrypt, decrypt, cookie, setCookie, clearCookie, json, method, body, sameOrigin, authFetch, adminRest, saveSession, getSession, deleteSession, rateLimit, issueCookie, clearSessionCookie, handleError };
+module.exports = { config, COOKIE_NAME, OAUTH_COOKIE, SESSION_SECONDS, encrypt, decrypt, cookie, setCookie, clearCookie, json, method, body, sameOrigin, authFetch, adminRest, adminAuthFetch, saveSession, getSession, deleteSession, rateLimit, issueCookie, clearSessionCookie, handleError };
