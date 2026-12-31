@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || '';
+const SUPABASE_ANON_KEY = String(process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLIC_KEY || '').trim();
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 const COOKIE_NAME = process.env.NODE_ENV === 'production' ? '__Host-ld_session' : 'ld_session';
 const OAUTH_COOKIE = process.env.NODE_ENV === 'production' ? '__Host-ld_oauth' : 'ld_oauth';
@@ -52,21 +52,32 @@ async function authFetch(path, options={}) {
   const headers = { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json', ...(options.headers || {}) };
   const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { ...options, headers });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(data.msg || data.message || data.error_description || data.error || 'Authentication request failed.'); e.status = r.status; throw e; }
+  if (!r.ok) { let message = data.msg || data.message || data.error_description || data.error || 'Authentication request failed.'; if (/invalid api key/i.test(String(message))) message = 'Supabase rejected the server API key. Check that Vercel SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY) is the public key for the same project as SUPABASE_URL.'; const e = new Error(message); e.status = r.status; throw e; }
   return data;
+}
+async function adminAuthFetch(path, options={}) {
+  config();
+  const headers = { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json', ...(options.headers || {}) };
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { ...options, headers });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(data.msg || data.message || data.error_description || data.error || 'Supabase admin authentication request failed.'); e.status = r.status; throw e; }
+  return data;
+}
+function siteOrigin(req) {
+  const configured = String(process.env.SITE_URL || '').trim();
+  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const value = configured || `${proto}://${host}`;
+  let url;
+  try { url = new URL(value); } catch { const e = new Error('SITE_URL must be a valid absolute website URL.'); e.status = 503; throw e; }
+  if (process.env.NODE_ENV === 'production' && url.protocol !== 'https:') { const e = new Error('SITE_URL must use HTTPS in production.'); e.status = 503; throw e; }
+  return url.origin;
 }
 async function adminRest(path, options={}) {
   config();
   const r = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { ...options, headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json', ...(options.headers || {}) } });
   if (!r.ok) { const t = await r.text(); throw new Error(`Session store error (${r.status}): ${t.slice(0,300)}`); }
   return r.status === 204 ? null : r.json().catch(() => null);
-}
-async function adminAuthFetch(path, options={}) {
-  config();
-  const r = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, { ...options, headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json', ...(options.headers || {}) } });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(data.msg || data.message || data.error_description || data.error || 'Supabase admin authentication request failed.'); e.status = r.status; throw e; }
-  return data;
 }
 async function saveSession(tokens) {
   const sid = crypto.randomBytes(32).toString('base64url');
@@ -97,4 +108,4 @@ async function rateLimit(req, action, limit=10, windowSeconds=900) { const ip=St
 function issueCookie(res, sid) { setCookie(res, COOKIE_NAME, sid, SESSION_SECONDS); }
 function clearSessionCookie(res) { clearCookie(res, COOKIE_NAME); }
 function handleError(res, e) { json(res, e.status || 500, { error: e.status && e.status < 500 ? e.message : (e.status===503 ? e.message : 'The request could not be completed. Please try again.') }); }
-module.exports = { config, COOKIE_NAME, OAUTH_COOKIE, SESSION_SECONDS, encrypt, decrypt, cookie, setCookie, clearCookie, json, method, body, sameOrigin, authFetch, adminRest, adminAuthFetch, saveSession, getSession, deleteSession, rateLimit, issueCookie, clearSessionCookie, handleError };
+module.exports = { config, COOKIE_NAME, OAUTH_COOKIE, SESSION_SECONDS, encrypt, decrypt, cookie, setCookie, clearCookie, json, method, body, sameOrigin, siteOrigin, authFetch, adminAuthFetch, adminRest, saveSession, getSession, deleteSession, rateLimit, issueCookie, clearSessionCookie, handleError };
