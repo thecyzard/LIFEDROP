@@ -1,0 +1,6 @@
+{
+  "name": "lifedrop-fix20-vercel",
+  "version": "20.0.0",
+  "private": true,
+  "engines": { "node": ">=20" }
+}
