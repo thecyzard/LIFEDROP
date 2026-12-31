@@ -1,6 +1,8 @@
 {
-  "name": "lifedrop-fix20-vercel",
-  "version": "20.0.0",
+  "name": "lifedrop-series-v50",
+  "version": "50.0.0",
   "private": true,
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }
