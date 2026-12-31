@@ -70,7 +70,7 @@ module.exports = async function handler(req, res) {
       const callback = callbackUrl.toString();
       A.setCookie(res,A.OAUTH_COOKIE,A.encrypt({verifier,state,callback}),600);
       const u = new URL(`${process.env.SUPABASE_URL.replace(/\/$/,'')}/auth/v1/authorize`);
-      u.searchParams.set('provider','google'); u.searchParams.set('redirect_to',callback); u.searchParams.set('code_challenge',challenge); u.searchParams.set('code_challenge_method','s256'); u.searchParams.set('apikey',String(process.env.SUPABASE_PUBLISHABLE_KEY||process.env.SUPABASE_ANON_KEY||process.env.SUPABASE_PUBLIC_KEY||''));
+      u.searchParams.set('provider','google'); u.searchParams.set('redirect_to',callback); u.searchParams.set('code_challenge',challenge); u.searchParams.set('code_challenge_method','s256'); u.searchParams.set('apikey',A.publicApiKey());
       res.statusCode=302; res.setHeader('Location',u.toString()); return res.end();
     }
 
