@@ -1,6 +1,115 @@
 const crypto = require('node:crypto');
 const A = require('./_lib');
 
+
+async function hospitalDocumentsAction(req,res) {
+  const session=await A.getSession(req,res);
+  if(!session?.user) return A.json(res,401,{error:'Please sign in to access hospital verification documents.'});
+  const isAdmin=session.user.app_metadata?.role==='admin';
+  const userId=session.user.id;
+  const bucket='ld-hospital-verification';
+  const clean=(v,max=180)=>String(v??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,max);
+  const encodePath=p=>String(p).split('/').map(encodeURIComponent).join('/');
+  async function storage(path,options={}) {
+    const url=`${process.env.SUPABASE_URL.replace(/\/$/,'')}/storage/v1/${path}`;
+    const response=await fetch(url,{...options,headers:{apikey:process.env.SUPABASE_SERVICE_ROLE_KEY,Authorization:`Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`,'Content-Type':'application/json',...(options.headers||{})}});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok) throw Object.assign(new Error(data.message||data.error||data.msg||'Secure document storage request failed.'),{status:response.status});
+    return data;
+  }
+  async function signedUrl(path,expires=300) {
+    const data=await storage(`object/sign/${bucket}/${encodePath(path)}`,{method:'POST',body:JSON.stringify({expiresIn:expires})});
+    const raw=data.signedURL||data.signedUrl||data.url;
+    if(!raw) return null;
+    return /^https?:\/\//i.test(raw)?raw:`${process.env.SUPABASE_URL.replace(/\/$/,'')}/storage/v1${raw.startsWith('/')?raw:`/${raw}`}`;
+  }
+  async function membership() {
+    const rows=await A.adminRest(`ld_facility_members?user_id=eq.${encodeURIComponent(userId)}&select=hospital_id,member_status,ld_facilities(id,verification_status)&limit=1`);
+    const row=rows?.[0];
+    if(!row?.hospital_id) throw Object.assign(new Error('No hospital facility is linked to this account.'),{status:403});
+    return {facilityId:row.hospital_id,memberStatus:row.member_status,facility:row.ld_facilities||null};
+  }
+  if(req.method==='GET') {
+    if(!A.method(req,res,['GET'])) return;
+    if(isAdmin && String(req.query.all||'')==='1') {
+      const rows=await A.adminRest('ld_hospital_documents?select=id,facility_id,user_id,document_type,storage_path,file_name,mime_type,size_bytes,review_status,review_reason,reviewed_by,reviewed_at,created_at,updated_at&order=created_at.desc&limit=500');
+      const documents=await Promise.all((rows||[]).map(async row=>({...row,signed_url:await signedUrl(row.storage_path,300).catch(()=>null)})));
+      return A.json(res,200,documents);
+    }
+    if(String(req.query.mine||'')==='1') {
+      if(session.user.app_metadata?.role!=='hospital') return A.json(res,403,{error:'Hospital account access is required.'});
+      const {facilityId}=await membership();
+      const rows=await A.adminRest(`ld_hospital_documents?facility_id=eq.${encodeURIComponent(facilityId)}&user_id=eq.${encodeURIComponent(userId)}&select=id,facility_id,user_id,document_type,file_name,mime_type,size_bytes,review_status,review_reason,reviewed_at,created_at,updated_at&order=created_at.desc&limit=100`);
+      const documents=await Promise.all((rows||[]).map(async row=>({...row,signed_url:await signedUrl(row.storage_path,300).catch(()=>null)})));
+      return A.json(res,200,documents);
+    }
+    return A.json(res,403,{error:'You are not permitted to view these documents.'});
+  }
+  if(!A.method(req,res,['POST'])) return;
+  const input=await A.body(req);
+  const operation=clean(input.operation,40);
+  if(operation==='upload-url') {
+    if(session.user.app_metadata?.role!=='hospital') return A.json(res,403,{error:'Only hospital accounts can upload verification documents.'});
+    const {facilityId,memberStatus,facility}=await membership();
+    if(memberStatus==='rejected'||facility?.verification_status==='rejected'||facility?.verification_status==='verified') return A.json(res,403,{error:'This facility cannot submit verification documents in its current status.'});
+    const type=clean(input.document_type,20),fileName=clean(input.file_name,180),mime=clean(input.mime_type,80),size=Number(input.size_bytes);
+    if(!['registration','license'].includes(type)||!fileName||mime!=='application/pdf'||!Number.isSafeInteger(size)||size<1||size>10485760||!/\.pdf$/i.test(fileName)) return A.json(res,400,{error:'Upload a valid PDF file no larger than 10 MB.'});
+    if(type==='registration') {
+      const existing=await A.adminRest(`ld_hospital_documents?facility_id=eq.${encodeURIComponent(facilityId)}&document_type=eq.registration&select=id&limit=1`);
+      if(existing?.length) return A.json(res,409,{error:'A registration document is already on file. Contact support if it needs replacement.'});
+    }
+    const safeName=fileName.replace(/[^a-zA-Z0-9._-]+/g,'_').slice(-120);
+    const path=`${facilityId}/${userId}/${Date.now()}-${require('node:crypto').randomBytes(8).toString('hex')}-${safeName}`;
+    const ticket=await storage(`object/upload/sign/${bucket}/${encodePath(path)}`,{method:'POST',body:JSON.stringify({})});
+    const uploadPath=ticket.url||ticket.signedURL||ticket.signedUrl;
+    if(!uploadPath) throw new Error('Supabase did not return a signed upload URL.');
+    const uploadUrl=/^https?:\/\//i.test(uploadPath)?uploadPath:`${process.env.SUPABASE_URL.replace(/\/$/,'')}/storage/v1${uploadPath.startsWith('/')?uploadPath:`/${uploadPath}`}`;
+    return A.json(res,200,{upload_url:uploadUrl,facility_id:facilityId,storage_path:path,token:ticket.token||null});
+  }
+  if(operation==='register') {
+    if(session.user.app_metadata?.role!=='hospital') return A.json(res,403,{error:'Only hospital accounts can register verification documents.'});
+    const {facilityId}=await membership();
+    const type=clean(input.document_type,20),path=clean(input.storage_path,500),fileName=clean(input.file_name,180),mime=clean(input.mime_type,80),size=Number(input.size_bytes);
+    if(input.facility_id!==facilityId||!path.startsWith(`${facilityId}/${userId}/`)||!['registration','license'].includes(type)||mime!=='application/pdf'||!Number.isSafeInteger(size)||size<1||size>10485760||!/\.pdf$/i.test(fileName)) return A.json(res,400,{error:'The uploaded document details could not be validated.'});
+    const stored=await fetch(`${process.env.SUPABASE_URL.replace(/\/$/,'')}/storage/v1/object/authenticated/${bucket}/${encodePath(path)}`,{headers:{apikey:process.env.SUPABASE_SERVICE_ROLE_KEY,Authorization:`Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`}});
+    if(!stored.ok) return A.json(res,400,{error:'The uploaded PDF could not be verified in private storage. Please upload it again.'});
+    const fileBytes=Buffer.from(await stored.arrayBuffer());
+    if(fileBytes.length!==size||fileBytes.length<5||fileBytes.subarray(0,5).toString('ascii')!=='%PDF-') return A.json(res,400,{error:'The selected file is not a valid PDF or its uploaded size does not match.'});
+    const rows=await A.adminRest('ld_hospital_documents',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify({facility_id:facilityId,user_id:userId,document_type:type,storage_path:path,file_name:fileName,mime_type:mime,size_bytes:size,review_status:'pending'})});
+    const row=Array.isArray(rows)?rows[0]:rows;
+    await A.adminRest('ld_audit_logs',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({actor_id:userId,action:'hospital_verification_document_uploaded',entity_type:'hospital_document',entity_id:row?.id||null,details:{facility_id:facilityId,document_type:type,file_name:fileName}})}).catch(()=>{});
+    return A.json(res,200,{ok:true,document:row});
+  }
+  if(operation==='update-pending-profile') {
+    if(session.user.app_metadata?.role!=='hospital') return A.json(res,403,{error:'Hospital account access is required.'});
+    const {facilityId,facility}=await membership();
+    if(facility?.verification_status==='verified') return A.json(res,403,{error:'Verified facility details must be updated from the approved facility workspace.'});
+    const patch={phone:clean(input.phone,40),contact_email:clean(input.contact_email,254).toLowerCase(),website_url:clean(input.website_url,500)||null,description:clean(input.description,1200)||null,updated_at:new Date().toISOString()};
+    if(!patch.phone||! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.contact_email)) return A.json(res,400,{error:'Enter a valid public contact phone and email address.'});
+    await A.adminRest(`ld_facilities?id=eq.${encodeURIComponent(facilityId)}`,{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify(patch)});
+    return A.json(res,200,{ok:true});
+  }
+  if(operation==='validate-facility') {
+    if(!isAdmin) return A.json(res,403,{error:'Only a Super Admin can validate facility documents.'});
+    const facilityId=clean(input.facility_id,80);
+    const rows=await A.adminRest(`ld_hospital_documents?facility_id=eq.${encodeURIComponent(facilityId)}&select=id,document_type,review_status&limit=100`);
+    const registration=(rows||[]).some(x=>x.document_type==='registration');
+    const license=(rows||[]).some(x=>x.document_type==='license');
+    if(!registration||!license) return A.json(res,409,{error:'A registration document and at least one licence document are required before approval.'});
+    return A.json(res,200,{ok:true});
+  }
+  if(operation==='review-facility') {
+    if(!isAdmin) return A.json(res,403,{error:'Only a Super Admin can review hospital documents.'});
+    const facilityId=clean(input.facility_id,80),decision=clean(input.decision,30),reason=clean(input.reason,1000);
+    if(!['verified','more_information_required','rejected'].includes(decision)||!reason) return A.json(res,400,{error:'Choose a valid decision and provide a review reason.'});
+    const reviewStatus=decision==='verified'?'approved':decision==='rejected'?'rejected':'pending';
+    await A.adminRest(`ld_hospital_documents?facility_id=eq.${encodeURIComponent(facilityId)}&review_status=eq.pending`,{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify({review_status:reviewStatus,review_reason:reason,reviewed_by:userId,reviewed_at:new Date().toISOString(),updated_at:new Date().toISOString()})});
+    await A.adminRest('ld_audit_logs',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify({actor_id:userId,action:'hospital_verification_documents_reviewed',entity_type:'hospital_facility',entity_id:facilityId,details:{decision,reason}})}).catch(()=>{});
+    return A.json(res,200,{ok:true});
+  }
+  return A.json(res,400,{error:'Unknown hospital document operation.'});
+}
+
 function textValue(value, max=300) { return String(value ?? '').trim().slice(0,max); }
 function normalizedGender(value) {
   const v=textValue(value,40).toLowerCase().replace(/[\s-]+/g,'_');
@@ -85,6 +194,8 @@ module.exports = async function handler(req, res) {
       const sid=await A.saveSession(tokens); A.issueCookie(res,sid);
       res.statusCode=302; res.setHeader('Location','/?oauth_onboarding=1'); return res.end();
     }
+
+    if (action === 'hospital-documents') return await hospitalDocumentsAction(req,res);
 
     if (action === 'invitations') {
       if (!A.method(req,res,['GET'])) return;
