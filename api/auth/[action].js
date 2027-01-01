@@ -302,6 +302,27 @@ module.exports = async function handler(req, res) {
     if (!A.method(req,res,['POST'])) return;
     const input=await A.body(req);
 
+    if (action === 'donor-preferences') {
+      await A.rateLimit(req,'donor-preferences',30,3600);
+      const session=await A.getSession(req,res);
+      if (!session?.user?.id) return A.json(res,401,{error:'Please sign in to update donor preferences.'});
+      if (session.user?.app_metadata?.role !== 'donor') return A.json(res,403,{error:'Donor account permission is required.'});
+      const availability=String(input.availability_status||'').trim().toLowerCase();
+      const blood=String(input.blood_group||'unknown').trim();
+      const region=String(input.region||'').trim();
+      const district=String(input.district||'').trim().slice(0,120);
+      const contactConsent=input.contact_consent===true;
+      const allowedRegions=['Arusha','Dar es Salaam','Dodoma','Geita','Iringa','Kagera','Katavi','Kigoma','Kilimanjaro','Lindi','Manyara','Mara','Mbeya','Morogoro','Mtwara','Mwanza','Njombe','Pwani','Rukwa','Ruvuma','Shinyanga','Simiyu','Singida','Songwe','Tabora','Tanga','Zanzibar'];
+      const allowedBlood=['A+','A-','B+','B-','AB+','AB-','O+','O-','unknown'];
+      if (!['available','paused','unavailable'].includes(availability)) return A.json(res,400,{error:'Select a valid donation availability.'});
+      if (!allowedBlood.includes(blood)) return A.json(res,400,{error:'Select a valid blood group.'});
+      if (!allowedRegions.includes(region) || !district) return A.json(res,400,{error:'Select a valid preferred region and enter your district / city.'});
+      const rows=await A.adminRest('ld_donor_profiles?on_conflict=user_id&select=*',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify({user_id:session.user.id,availability_status:availability,blood_group:blood,region,district,contact_consent:contactConsent,updated_at:new Date().toISOString()})});
+      const profile=Array.isArray(rows)?rows[0]:null;
+      if (!profile?.id) return A.json(res,500,{error:'Donor preferences could not be confirmed as saved. Please try again.'});
+      return A.json(res,200,{ok:true,profile});
+    }
+
     if (action === 'profile-update') {
       await A.rateLimit(req,'profile-update',20,3600);
       const session=await A.getSession(req,res);
