@@ -175,7 +175,7 @@ function normalizeRegistration(role,raw) {
   if (role==='donor') {
     const availability=registrationText(raw.availability,30), consent=raw.donor_contact_consent===true||String(raw.donor_contact_consent)==='true';
     if (!data.blood_group || !['available','not_now'].includes(availability) || !consent) throw Object.assign(new Error('Complete your blood group, donation availability and donor contact consent.'),{status:400});
-    data.availability_status=availability==='available'?'available':'paused'; data.donor_contact_consent=true;
+    data.availability=availability; data.availability_status=availability==='available'?'available':'paused'; data.donor_contact_consent=true;
   }
   if (role==='hospital') {
     const facility=registrationText(raw.facility_name,180), type=registrationFacilityType(raw.facility_type), registration=registrationText(raw.facility_registration_number,120), representative=registrationText(raw.representative_name,180), title=registrationText(raw.representative_title,120), region=registrationText(raw.region,120), district=registrationText(raw.district,120), address=registrationText(raw.facility_address,500), consent=raw.facility_authority_consent===true||String(raw.facility_authority_consent)==='true';
@@ -209,13 +209,23 @@ function registrationIsComplete(user, profile) {
     trustedRole === requestedRole;
 }
 
+async function completePublicRegistration(userId, role, profile) {
+  try {
+    return await A.adminRest('rpc/ld_complete_public_registration',{method:'POST',body:JSON.stringify({p_user_id:userId,p_role:role,p_payload:profile})});
+  } catch (error) {
+    // Keep the browser response generic, but retain the database rejection details in Vercel logs.
+    console.error('LIFEDROP registration database RPC rejected:', { role, details:String(error?.message||error).slice(0,700) });
+    throw error;
+  }
+}
+
 async function completeVerifiedSignup(tokens) {
   const user=tokens?.user;
   if (!user?.id || !user?.email_confirmed_at) return tokens;
   const role=String(user.user_metadata?.requested_role||'');
   if (!['patient','donor','hospital'].includes(role)) throw Object.assign(new Error('The selected account type could not be verified.'),{status:400});
   const profile=normalizeRegistration(role,user.user_metadata||{});
-  await A.adminRest('rpc/ld_complete_public_registration',{method:'POST',body:JSON.stringify({p_user_id:user.id,p_role:role,p_payload:profile})});
+  await completePublicRegistration(user.id,role,profile);
   const currentMeta=user.app_metadata||{};
   await A.adminAuthFetch(`admin/users/${user.id}`,{method:'PUT',body:JSON.stringify({app_metadata:{...currentMeta,role}})});
   // Refresh the JWT after the trusted role update so Postgres RLS sees the new claim immediately.
@@ -406,7 +416,7 @@ module.exports = async function handler(req, res) {
         const refreshed=await rotateSession(session,res);
         return A.json(res,200,{ok:true,user:refreshed.user,role,account_status:row.account_status});
       }
-      await A.adminRest('rpc/ld_complete_public_registration',{method:'POST',body:JSON.stringify({p_user_id:session.user.id,p_role:role,p_payload:profile})});
+      await completePublicRegistration(session.user.id,role,profile);
       const currentMeta=session.user.app_metadata||{};
       await A.adminAuthFetch(`admin/users/${session.user.id}`,{method:'PUT',body:JSON.stringify({app_metadata:{...currentMeta,role}})});
       const refreshed=await rotateSession(session,res);
@@ -473,9 +483,16 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'logout') {
-      const session=await A.getSession(req,res);
-      if(session) { try { await A.authFetch('logout',{method:'POST',headers:{Authorization:`Bearer ${session.accessToken}`},body:'{}'}); } catch {} await A.deleteSession(session.sidHash); }
-      A.clearSessionCookie(res); return A.json(res,200,{ok:true});
+      let session=null;
+      try { session=await A.getSession(req,res); } catch (error) { console.warn('LIFEDROP logout session lookup failed:',String(error?.message||error).slice(0,240)); }
+      if(session) {
+        try { await A.authFetch('logout',{method:'POST',headers:{Authorization:`Bearer ${session.accessToken}`},body:'{}'}); }
+        catch (error) { console.warn('LIFEDROP remote token revocation failed:',String(error?.message||error).slice(0,240)); }
+        try { await A.deleteSession(session.sidHash); }
+        catch (error) { console.warn('LIFEDROP server session cleanup failed:',String(error?.message||error).slice(0,240)); }
+      }
+      A.clearSessionCookie(res);
+      return A.json(res,200,{ok:true,server_session_cleared:true});
     }
 
     return A.json(res,404,{error:'Unknown authentication action.'});
