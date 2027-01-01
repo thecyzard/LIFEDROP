@@ -327,7 +327,7 @@ module.exports = async function handler(req, res) {
       const allowedBlood=['A+','A-','B+','B-','AB+','AB-','O+','O-','unknown'];
       if (!['available','paused','unavailable'].includes(availability)) return A.json(res,400,{error:'Select a valid donation availability.'});
       if (!allowedBlood.includes(blood)) return A.json(res,400,{error:'Select a valid blood group.'});
-      if (!allowedRegions.includes(region) || !district) return A.json(res,400,{error:'Select a valid preferred region and enter your district / city.'});
+      if (region && !allowedRegions.includes(region)) return A.json(res,400,{error:'Select a valid preferred region.'});
       const payload={user_id:session.user.id,availability_status:availability,blood_group:blood,region,district,contact_consent:contactConsent,updated_at:new Date().toISOString()};
       try {
         const existing=await A.adminRest(`ld_donor_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=id&limit=1`);
