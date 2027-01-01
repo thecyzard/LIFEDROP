@@ -168,7 +168,7 @@ function normalizeRegistration(role,raw) {
     const dob=registrationText(raw.date_of_birth,10), gender=registrationGender(raw.gender), region=registrationText(raw.region,120), district=registrationText(raw.district,120), blood=registrationBlood(raw.blood_group);
     const parsed=new Date(`${dob}T00:00:00.000Z`);
     const ageCutoff=new Date(); ageCutoff.setUTCHours(0,0,0,0); ageCutoff.setUTCFullYear(ageCutoff.getUTCFullYear()-18);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0,10)!==dob || parsed>ageCutoff || !gender || !region || !district) throw Object.assign(new Error('Complete the required date of birth, gender and location details. Applicants must be at least 18 years old.'),{status:400});
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0,10)!==dob || parsed>ageCutoff || !gender || !region || !district) { const missing=[]; if(!/^\d{4}-\d{2}-\d{2}$/.test(dob)||Number.isNaN(parsed.getTime())||parsed.toISOString().slice(0,10)!==dob)missing.push('date_of_birth'); else if(parsed>ageCutoff)missing.push('minimum_age_18'); if(!gender)missing.push('gender'); if(!region)missing.push('region'); if(!district)missing.push('district'); console.warn('LIFEDROP registration details incomplete:',{role,missing}); throw Object.assign(new Error('Complete the required date of birth, gender and location details. Applicants must be at least 18 years old.'),{status:400}); }
     if (blood && !['A+','A-','B+','B-','AB+','AB-','O+','O-','unknown'].includes(blood)) throw Object.assign(new Error('Select a valid blood group.'),{status:400});
     Object.assign(data,{date_of_birth:dob,gender,region,district,blood_group:blood});
   }
@@ -224,7 +224,7 @@ async function completeVerifiedSignup(tokens) {
   if (!user?.id || !user?.email_confirmed_at) return tokens;
   const role=String(user.user_metadata?.requested_role||'');
   if (!['patient','donor','hospital'].includes(role)) throw Object.assign(new Error('The selected account type could not be verified.'),{status:400});
-  const profile=normalizeRegistration(role,user.user_metadata||{});
+  const metadata=user.user_metadata||{}; const profile=normalizeRegistration(role,metadata.registration_profile&&typeof metadata.registration_profile==='object'?{...metadata,...metadata.registration_profile}:metadata);
   await completePublicRegistration(user.id,role,profile);
   const currentMeta=user.app_metadata||{};
   await A.adminAuthFetch(`admin/users/${user.id}`,{method:'PUT',body:JSON.stringify({app_metadata:{...currentMeta,role}})});
@@ -487,7 +487,7 @@ module.exports = async function handler(req, res) {
       if (password.length<12 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) return A.json(res,400,{error:'Password must meet every listed security requirement.'});
       const role=String(raw.requested_role||'');
       const profile=normalizeRegistration(role,raw);
-      const result=await A.authFetch('signup',{method:'POST',body:JSON.stringify({email,password,data:profile})});
+      const result=await A.authFetch('signup',{method:'POST',body:JSON.stringify({email,password,data:{...profile,registration_profile:profile}})});
       const completed=result.access_token&&result.user?.email_confirmed_at ? await completeVerifiedSignup(result) : result;
       const user=completed.user||result.user||null;
       if (completed.access_token && user) {
