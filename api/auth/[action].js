@@ -292,6 +292,30 @@ module.exports = async function handler(req, res) {
     if (!A.method(req,res,['POST'])) return;
     const input=await A.body(req);
 
+    if (action === 'profile-update') {
+      await A.rateLimit(req,'profile-update',20,3600);
+      const session=await A.getSession(req,res);
+      if (!session?.user?.id) return A.json(res,401,{error:'Please sign in to update your profile.'});
+      const fullName=cleanText(input.full_name,180);
+      const phone=cleanText(input.phone,40);
+      const region=cleanText(input.region,120);
+      const district=cleanText(input.district,120);
+      const allowedRegions=['Arusha','Dar es Salaam','Dodoma','Geita','Iringa','Kagera','Katavi','Kigoma','Kilimanjaro','Lindi','Manyara','Mara','Mbeya','Morogoro','Mtwara','Mwanza','Njombe','Pwani','Rukwa','Ruvuma','Shinyanga','Simiyu','Singida','Songwe','Tabora','Tanga','Zanzibar'];
+      if(fullName.length<2||!phone||!allowedRegions.includes(region)||!district) return A.json(res,400,{error:'Complete your full name, mobile phone, a valid region and district / city.'});
+      const nameParts=fullName.split(/\s+/);
+      const firstName=nameParts.shift()||'';
+      const lastName=nameParts.join(' ');
+      const profileRows=await A.adminRest(
+        'ld_profiles?id=eq.'+encodeURIComponent(session.user.id)+'&select=id,full_name,first_name,last_name,email,phone,region,district,requested_role,account_status,registration_completed',
+        {method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({full_name:fullName,first_name:firstName,last_name:lastName,phone,region,district})}
+      );
+      const profile=Array.isArray(profileRows)?profileRows[0]:null;
+      if(!profile?.id) return A.json(res,409,{error:'Your profile record could not be updated. Please contact LIFEDROP support.'});
+      const metadata={...(session.user.user_metadata||{}),full_name:fullName,first_name:firstName,last_name:lastName,phone,region,district};
+      const updatedUser=await A.adminAuthFetch('admin/users/'+encodeURIComponent(session.user.id),{method:'PUT',body:JSON.stringify({user_metadata:metadata})});
+      return A.json(res,200,{ok:true,profile,user:updatedUser.user||updatedUser});
+    }
+
     if (action === 'invite') {
       await A.rateLimit(req,'admin-invite',10,3600);
       const session=await A.getSession(req,res);
