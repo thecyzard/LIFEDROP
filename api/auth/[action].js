@@ -299,6 +299,16 @@ module.exports = async function handler(req, res) {
       return A.json(res,200,rows||[]);
     }
 
+    if (action === 'donor-preferences' && req.method === 'GET') {
+      const session=await A.getSession(req,res);
+      if (!session?.user?.id) return A.json(res,401,{error:'Please sign in to view donor preferences.'});
+      const profileRows=await A.adminRest(`ld_profiles?id=eq.${encodeURIComponent(session.user.id)}&select=requested_role&limit=1`);
+      const requestedRole=profileRows?.[0]?.requested_role;
+      if (session.user?.app_metadata?.role !== 'donor' && requestedRole !== 'donor') return A.json(res,403,{error:'Donor account permission is required.'});
+      const rows=await A.adminRest(`ld_donor_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=*&limit=1`);
+      return A.json(res,200,{profile:rows?.[0]||null});
+    }
+
     if (!A.method(req,res,['POST'])) return;
     const input=await A.body(req);
 
@@ -306,7 +316,8 @@ module.exports = async function handler(req, res) {
       await A.rateLimit(req,'donor-preferences',30,3600);
       const session=await A.getSession(req,res);
       if (!session?.user?.id) return A.json(res,401,{error:'Please sign in to update donor preferences.'});
-      if (session.user?.app_metadata?.role !== 'donor') return A.json(res,403,{error:'Donor account permission is required.'});
+      const profileRows=await A.adminRest(`ld_profiles?id=eq.${encodeURIComponent(session.user.id)}&select=requested_role&limit=1`);
+      if (session.user?.app_metadata?.role !== 'donor' && profileRows?.[0]?.requested_role !== 'donor') return A.json(res,403,{error:'Donor account permission is required.'});
       const availability=String(input.availability_status||'').trim().toLowerCase();
       const blood=String(input.blood_group||'unknown').trim();
       const region=String(input.region||'').trim();
@@ -317,10 +328,22 @@ module.exports = async function handler(req, res) {
       if (!['available','paused','unavailable'].includes(availability)) return A.json(res,400,{error:'Select a valid donation availability.'});
       if (!allowedBlood.includes(blood)) return A.json(res,400,{error:'Select a valid blood group.'});
       if (!allowedRegions.includes(region) || !district) return A.json(res,400,{error:'Select a valid preferred region and enter your district / city.'});
-      const rows=await A.adminRest('ld_donor_profiles?on_conflict=user_id&select=*',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify({user_id:session.user.id,availability_status:availability,blood_group:blood,region,district,contact_consent:contactConsent,updated_at:new Date().toISOString()})});
-      const profile=Array.isArray(rows)?rows[0]:null;
-      if (!profile?.id) return A.json(res,500,{error:'Donor preferences could not be confirmed as saved. Please try again.'});
-      return A.json(res,200,{ok:true,profile});
+      const payload={user_id:session.user.id,availability_status:availability,blood_group:blood,region,district,contact_consent:contactConsent,updated_at:new Date().toISOString()};
+      try {
+        const existing=await A.adminRest(`ld_donor_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=id&limit=1`);
+        let rows;
+        if (existing?.[0]?.id) {
+          rows=await A.adminRest(`ld_donor_profiles?id=eq.${encodeURIComponent(existing[0].id)}&select=*`,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify(payload)});
+        } else {
+          rows=await A.adminRest('ld_donor_profiles?select=*',{method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify(payload)});
+        }
+        const profile=Array.isArray(rows)?rows[0]:null;
+        if (!profile?.id) throw new Error('Supabase did not return the saved donor profile row.');
+        return A.json(res,200,{ok:true,profile});
+      } catch (error) {
+        console.error('LIFEDROP donor preferences persistence failed:',{user_id:session.user.id,status:error?.status||null,detail:String(error?.message||error).slice(0,500)});
+        return A.json(res,500,{error:'Donor preferences could not be saved. Please try again. If the problem continues, contact support.'});
+      }
     }
 
     if (action === 'profile-update') {
