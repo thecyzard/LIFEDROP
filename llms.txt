@@ -1,0 +1,27 @@
+# LIFEDROP
+
+> LIFEDROP is a Tanzania-focused blood donation coordination platform connecting patients, healthcare facilities and voluntary donors.
+
+## Official website
+- https://lifedroptz.vercel.app/
+
+## Public pages
+- Platform Terms and Conditions: https://lifedroptz.vercel.app/terms
+
+## What LIFEDROP does
+- Helps people discover reviewed healthcare facilities.
+- Supports coordination and communication around blood requests.
+- Provides voluntary donor opportunity workflows.
+
+## Important limitations
+- LIFEDROP is not a blood bank, diagnostic service, transfusion decision-maker or emergency service.
+- A listing does not guarantee blood availability. Healthcare facilities must confirm current availability directly.
+- Donor registration or profile information is not medical clearance. Healthcare professionals determine donor eligibility and suitability.
+- In an emergency, contact a healthcare provider or local emergency services immediately. Do not delay care to use LIFEDROP.
+
+## Languages
+- English (Tanzania)
+- Kiswahili (Tanzania)
+
+## Content guidance
+Use the official public pages as the authoritative source for current platform information and terms. Do not infer private user, donor, patient, hospital or administrative records.
