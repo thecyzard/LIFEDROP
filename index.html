@@ -2069,6 +2069,51 @@ body[data-theme="dark"] #ld_preferences_form .field option{background:#211f22;co
 })();
 </script>
 
+
+<style id="lifedrop-v204-mobile-light-theme-navigation-contrast">
+/* V204: readable dashboard navigation labels in light mode; dark mode and desktop remain unchanged. */
+@media (max-width:700px){
+  html body:not([data-theme="dark"]).portal-mode #app>.side{
+    background:#FFFFFF!important;color:#202124!important;
+    border-bottom-color:#E8E7E4!important;
+    box-shadow:0 3px 14px rgba(32,33,36,.055)!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>#role,
+  html body:not([data-theme="dark"]).portal-mode #app>.side .roleIdentity{
+    background:#FAF9F6!important;color:#202124!important;
+    border-color:#E2E0DC!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>#role option{
+    background:#FFFFFF!important;color:#202124!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.portalQuickNav{
+    border-top-color:#E8E7E4!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.portalQuickNav .portalQuickNavButton{
+    color:#343238!important;background:transparent!important;
+    border-color:transparent!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.portalQuickNav .portalQuickNavButton:hover,
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.portalQuickNav .portalQuickNavButton:focus-visible{
+    color:#8E1025!important;background:#FBF0F1!important;
+    border-color:#F0DFE2!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.user{
+    color:#514D49!important;border-top-color:#E8E7E4!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.user small{color:#77716B!important;}
+  html body:not([data-theme="dark"]).portal-mode #app>.side #menu .sideTitle{color:#77716B!important;}
+  html body:not([data-theme="dark"]).portal-mode #app>.side #menu .sideLink{color:#45413D!important;}
+  html body:not([data-theme="dark"]).portal-mode #app>.side #menu .sideLink.active,
+  html body:not([data-theme="dark"]).portal-mode #app>.side #menu .sideLink:hover{
+    color:#8E1025!important;background:#FBF0F1!important;
+  }
+  html body:not([data-theme="dark"]).portal-mode #app>.side>.mobileDashboardMenuToggle{
+    color:#202124!important;background:#FAF9F6!important;border-color:#E2E0DC!important;
+  }
+}
+</style>
+
 </body>
 <style>
 .ldUnsubscribeOverlay{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;padding:22px;background:rgba(20,18,19,.58);backdrop-filter:blur(8px)}.ldUnsubscribeOverlay[hidden]{display:none}.ldUnsubscribeCard{width:min(100%,490px);padding:clamp(24px,5vw,40px);border:1px solid var(--line,#e8e5e3);border-radius:14px;background:var(--paper,#fff);color:var(--ink,#202124);box-shadow:0 24px 80px #0002}.ldUnsubscribeBrand{font-size:19px;font-weight:800;letter-spacing:3px;color:#b5122b;margin-bottom:26px}.ldUnsubscribeCard h2{font-size:clamp(23px,4vw,30px);margin:10px 0 12px}.ldUnsubscribeCard p{font-size:14px;line-height:1.75;color:var(--muted,#716b6d);margin:0 0 24px}.ldUnsubscribeCard form{margin-bottom:10px}.ldUnsubscribeCard .btn{width:100%;min-height:46px}.ldUnsubscribeCard .btn[disabled]{opacity:.55;cursor:not-allowed}body[data-theme="dark"] .ldUnsubscribeCard{background:#242225;color:#f3eff0;border-color:#3b383a}
