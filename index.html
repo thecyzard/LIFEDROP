@@ -2073,6 +2073,52 @@ body[data-theme="dark"] #ld_preferences_form .field option{background:#211f22;co
 <style>
 .ldUnsubscribeOverlay{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;padding:22px;background:rgba(20,18,19,.58);backdrop-filter:blur(8px)}.ldUnsubscribeOverlay[hidden]{display:none}.ldUnsubscribeCard{width:min(100%,490px);padding:clamp(24px,5vw,40px);border:1px solid var(--line,#e8e5e3);border-radius:14px;background:var(--paper,#fff);color:var(--ink,#202124);box-shadow:0 24px 80px #0002}.ldUnsubscribeBrand{font-size:19px;font-weight:800;letter-spacing:3px;color:#b5122b;margin-bottom:26px}.ldUnsubscribeCard h2{font-size:clamp(23px,4vw,30px);margin:10px 0 12px}.ldUnsubscribeCard p{font-size:14px;line-height:1.75;color:var(--muted,#716b6d);margin:0 0 24px}.ldUnsubscribeCard form{margin-bottom:10px}.ldUnsubscribeCard .btn{width:100%;min-height:46px}.ldUnsubscribeCard .btn[disabled]{opacity:.55;cursor:not-allowed}body[data-theme="dark"] .ldUnsubscribeCard{background:#242225;color:#f3eff0;border-color:#3b383a}
 </style>
+
+<style id="lifedrop-v203-mobile-dashboard-height-fix">
+/* V203: keep the mobile portal in a single full-height column, even when a selected view has little content. */
+@media (max-width:700px){
+  html body.portal-mode{
+    min-height:100vh!important;
+    min-height:100dvh!important;
+    background:var(--paper,#FAF9F6)!important;
+  }
+  html body.portal-mode #app{
+    display:grid!important;
+    grid-template-columns:minmax(0,1fr)!important;
+    grid-auto-flow:row!important;
+    grid-auto-rows:auto!important;
+    align-content:stretch!important;
+    width:100%!important;
+    min-height:100vh!important;
+    min-height:100dvh!important;
+    height:auto!important;
+    overflow:visible!important;
+    background:var(--paper,#FAF9F6)!important;
+  }
+  html body.portal-mode #app>.side,
+  html body.portal-mode #app>.work{
+    grid-column:1!important;
+    width:100%!important;
+    min-width:0!important;
+    max-width:100%!important;
+  }
+  html body.portal-mode #app>.side{
+    position:relative!important;
+    top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;
+    height:auto!important;min-height:0!important;max-height:none!important;
+    transform:none!important;overflow:visible!important;
+  }
+  html body.portal-mode #app>.work{
+    min-height:0!important;
+    background:var(--paper,#FAF9F6)!important;
+  }
+  html body.portal-mode #app>.work>.workContent{
+    min-height:calc(100dvh - 98px)!important;
+    padding-bottom:max(42px,env(safe-area-inset-bottom))!important;
+  }
+}
+</style>
+
 </html>
 
 <style id="lifedrop-fix18-responsive-portal">
@@ -2703,4 +2749,50 @@ body[data-theme="dark"] #authOverlay #ldRegistrationWizard :is(.ldWizardPanel[da
 })();
 </script>
 </body>
+
+<style id="lifedrop-v203-mobile-dashboard-height-fix">
+/* V203: keep the mobile portal in a single full-height column, even when a selected view has little content. */
+@media (max-width:700px){
+  html body.portal-mode{
+    min-height:100vh!important;
+    min-height:100dvh!important;
+    background:var(--paper,#FAF9F6)!important;
+  }
+  html body.portal-mode #app{
+    display:grid!important;
+    grid-template-columns:minmax(0,1fr)!important;
+    grid-auto-flow:row!important;
+    grid-auto-rows:auto!important;
+    align-content:stretch!important;
+    width:100%!important;
+    min-height:100vh!important;
+    min-height:100dvh!important;
+    height:auto!important;
+    overflow:visible!important;
+    background:var(--paper,#FAF9F6)!important;
+  }
+  html body.portal-mode #app>.side,
+  html body.portal-mode #app>.work{
+    grid-column:1!important;
+    width:100%!important;
+    min-width:0!important;
+    max-width:100%!important;
+  }
+  html body.portal-mode #app>.side{
+    position:relative!important;
+    top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;
+    height:auto!important;min-height:0!important;max-height:none!important;
+    transform:none!important;overflow:visible!important;
+  }
+  html body.portal-mode #app>.work{
+    min-height:0!important;
+    background:var(--paper,#FAF9F6)!important;
+  }
+  html body.portal-mode #app>.work>.workContent{
+    min-height:calc(100dvh - 98px)!important;
+    padding-bottom:max(42px,env(safe-area-inset-bottom))!important;
+  }
+}
+</style>
+
 </html>
